@@ -1,0 +1,65 @@
+{
+  "name": "magpie-plugin-xingchi",
+  "version": "0.12.0",
+  "description": "magpie provider plugin: 星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI、KEY RUO 编程网关，支持登录、额度与每日签到、TokenRouter",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "browser.mjs",
+    "sites.mjs",
+    "history.mjs",
+    "history-freeze.mjs",
+    "turn-limits.mjs",
+    "stream-limits.mjs",
+    "scripts/codex-handoff.mjs",
+    "examples/codex-handoff.hooks.json",
+    "README.md",
+    "LICENSE",
+    "icon.svg"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "xingchi",
+    "chatflowsai",
+    "omniai",
+    "apifuli",
+    "apikey-casa",
+    "qingxiang",
+    "openminds",
+    "agi",
+    "keyruo",
+    "provider",
+    "checkin",
+    "magpie-plugin",
+    "tokenrouter",
+    "token-router"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kaipol/magpie-plugin-xingchi.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kaipol/magpie-plugin-xingchi/issues"
+  },
+  "homepage": "https://github.com/kaipol/magpie-plugin-xingchi#readme",
+  "magpie": {
+    "icon": "https://raw.githubusercontent.com/kaipol/magpie-plugin-xingchi/main/icon.svg",
+    "name": "Xingchi / ChatflowsAI / OmniAI / Apifuli / Apikey Casa / 轻享AI / OpenMinds / AGI / KEY RUO / TokenRouter",
+    "summary": {
+      "en": "Xingchi, ChatflowsAI, OmniAI, Apifuli, Apikey Casa, 轻享AI, OpenMinds, AGI and KEY RUO coding gateways: browser sign-in, multiple accounts, quota windows, daily check-in and failover-friendly ChatflowsAI streaming. TokenRouter (New-API panel + Responses gateway).",
+      "zh": "星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 编程网关：浏览器登录、多账号、额度窗口、每日签到，以及 ChatflowsAI 可切换的整段流。 以及 TokenRouter（New-API 面板 + Responses 网关）"
+    },
+    "maxConcurrency": 4,
+    "options": {
+      "historyPacking": true,
+      "preserveMax": true,
+      "bufferChatflowsStream": true,
+      "codexAutoHandoff": false,
+      "codexAutoOpen": true
+    }
+  }
+}
