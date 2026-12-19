@@ -1027,55 +1027,25 @@ async function persistPanelSession(input, auth, renewed, providerId) {
   }
 }
 
-// 浏览器登录：起一个浏览器窗口，用户正常登录，插件用 CDP 取回面板令牌。
-async function browserAuthorize({ panelBase, userAgent, loginSite, name }) {
-  const session = await openBrowserSession(`${loginSite}/login`, {
-    targetPrefix: `${loginSite}/`,
-  })
+// 浏览器登录：按 jarvisai 插件的做法——把登录页交给系统默认浏览器（用户平时用的那个，
+// 自带已登录缓存），用户从已登录的页面里复制 auth_token 粘回来，插件拿它换 API key。
+// 之前是起一个临时 Chromium 窗口（无缓存、每次都要重新登录），这里改成默认浏览器。
+async function browserAuthorize({ panelBase, userAgent, loginSite, name, signIn }) {
+  let host = loginSite
+  try {
+    host = new URL(loginSite).host
+  } catch {}
   return {
-    url: "",
+    url: `${loginSite}/login`,
     instructions:
-      `在刚打开的浏览器窗口里登录 ${name}（${new URL(loginSite).host}），登录完插件会自动接手。`,
-    method: "auto",
-    opened: true,
-    callback: async () => {
-      try {
-        const found = await session.session(5 * 60 * 1000)
-        if (!found?.accessToken) {
-          return { type: "failed", error: "登录超时了，请重新发起登录" }
-        }
-        const ua = pickUserAgent(null, userAgent)
-        const key = await resolvePanelApiKey(panelBase, found.accessToken, ua)
-        if (!key) {
-          return {
-            type: "failed",
-            error: "未能确认可用的 API key，请重试登录或使用面板中已绑定分组的 key",
-          }
-        }
-        const { groupKeys, keyGroups } = await ensureGroupKeys(panelBase, found.accessToken, ua, key)
-        return {
-          type: "success",
-          access: key,
-          refresh: found.refreshToken,
-          expires: found.expiresAt ?? 0,
-          panelToken: found.accessToken,
-          accountId: found.email,
-          metadata: {
-            email: found.email,
-            panelToken: found.accessToken,
-            refreshToken: found.refreshToken,
-            groupKeys,
-            primaryGroup: keyGroups[key] ?? 0,
-          },
-        }
-      } catch (error) {
-        return {
-          type: "failed",
-          error: String(error?.message ?? error).slice(0, 500),
-        }
-      } finally {
-        await session.close()
-      }
+      `已在系统默认浏览器打开 ${name} 登录页（${host}）。` +
+      `如果已登录，按 F12 → Application → Local Storage → ${loginSite}，` +
+      `复制 auth_token（可连同 refresh_token）粘贴到下面；插件会自动用这个会话登录。`,
+    method: "code",
+    callback: async (code) => {
+      const text = String(code ?? "").trim()
+      if (!text) return { type: "failed", error: "没有收到网页令牌" }
+      return signIn({ accessToken: text })
     },
   }
 }
@@ -1441,6 +1411,81 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
   let groupCache = null
   const groupRoutes = new Map()
 
+  // 用网页令牌（auth_token / refresh_token）换出可转发请求的 API key。
+  // 「浏览器登录（默认浏览器）」和「网页令牌」两种方式共用这一段。
+  const tokenSignIn = async (inputs) => {
+    const parsed = parseTokenInput(inputs?.accessToken)
+    const accessToken = parsed.accessToken
+    const refreshToken = parsed.refreshToken || String(inputs?.refreshToken ?? "").trim()
+    const explicitKey = String(inputs?.apiKey ?? "").trim()
+    const ua = pickUserAgent(null, userAgent)
+
+    if (!accessToken) {
+      return { type: "failed", error: "缺少 access_token" }
+    }
+
+    let email
+    try {
+      const me = await panelRequest(panelBase, "/auth/me", { token: accessToken, ua })
+      if (!me.ok) {
+        return {
+          type: "failed",
+          error: `网页令牌无效：${me.message ?? `HTTP ${me.status}`}`,
+        }
+      }
+      email = me.data?.email ?? undefined
+    } catch (err) {
+      return { type: "failed", error: `无法访问面板：${String(err?.message ?? err)}` }
+    }
+
+    let key = explicitKey
+    if (!key) {
+      key = await resolvePanelApiKey(panelBase, accessToken, ua)
+      if (!key) {
+        return {
+          type: "failed",
+          error: "未能确认可用的 API key，请重试登录或使用面板中已绑定分组的 key",
+        }
+      }
+    }
+
+    let groupKeys = {}
+    let primaryGroup = 0
+    try {
+      const { groups, groupKeys: gk, keyGroups } = await ensureGroupKeys(
+        panelBase,
+        accessToken,
+        ua,
+        key,
+      )
+      groupKeys = gk
+      primaryGroup = keyGroups[key] ?? 0
+      groupCache = {
+        groups: Object.fromEntries(
+          groups.map((g) => [String(g.id), { name: g.name, rate: g.rate, source: g.source }]),
+        ),
+        models: {},
+        primary: primaryGroup,
+      }
+      await groupStore.write(groupCache)
+    } catch {
+      // 拿不到分组就不分组
+    }
+
+    return siteAccount({
+      type: "success",
+      key,
+      accountId: email,
+      metadata: {
+        email,
+        accessToken,
+        refreshToken,
+        groupKeys,
+        primaryGroup,
+      },
+    }, site)
+  }
+
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
@@ -1461,10 +1506,8 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
           // 插件用 CDP 把面板的会话令牌取回来。
           type: "oauth",
           label: `${site.name} 浏览器登录${site.checkin ? "（可自动签到）" : ""}`,
-          authorize: async () => {
-            const login = await browserAuthorize({ panelBase, userAgent, loginSite, name: site.name })
-            return { ...login, callback: async () => siteAccount(await login.callback(), site) }
-          },
+          authorize: async () =>
+            browserAuthorize({ panelBase, userAgent, loginSite, name: site.name, signIn: tokenSignIn }),
         },
         {
           type: "api",
@@ -1504,80 +1547,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               placeholder: "sk-…",
             },
           ],
-          async authorize(inputs) {
-            const parsed = parseTokenInput(inputs?.accessToken)
-            const accessToken = parsed.accessToken
-            const refreshToken = parsed.refreshToken || String(inputs?.refreshToken ?? "").trim()
-            const explicitKey = String(inputs?.apiKey ?? "").trim()
-            const ua = pickUserAgent(null, userAgent)
-
-            if (!accessToken) {
-              return { type: "failed", error: "缺少 access_token" }
-            }
-
-            // 先验一下令牌，顺便拿到账号邮箱。
-            let email
-            try {
-              const me = await panelRequest(panelBase, "/auth/me", { token: accessToken, ua })
-              if (!me.ok) {
-                return {
-                  type: "failed",
-                  error: `网页令牌无效：${me.message ?? `HTTP ${me.status}`}`,
-                }
-              }
-              email = me.data?.email ?? undefined
-            } catch (err) {
-              return { type: "failed", error: `无法访问面板：${String(err?.message ?? err)}` }
-            }
-
-            let key = explicitKey
-            if (!key) {
-              key = await resolvePanelApiKey(panelBase, accessToken, ua)
-              if (!key) {
-                return {
-                  type: "failed",
-                  error: "未能确认可用的 API key，请重试登录或使用面板中已绑定分组的 key",
-                }
-              }
-            }
-
-            // 每个分组（渠道）各一把 key，这样模型清单能同时列出全部渠道。
-            let groupKeys = {}
-            let primaryGroup = 0
-            try {
-              const { groups, groupKeys: gk, keyGroups } = await ensureGroupKeys(
-                panelBase,
-                accessToken,
-                ua,
-                key,
-              )
-              groupKeys = gk
-              primaryGroup = keyGroups[key] ?? 0
-              groupCache = {
-                groups: Object.fromEntries(
-                  groups.map((g) => [String(g.id), { name: g.name, rate: g.rate, source: g.source }]),
-                ),
-                models: {},
-                primary: primaryGroup,
-              }
-              await groupStore.write(groupCache)
-            } catch {
-              // 拿不到分组就不分组
-            }
-
-            return siteAccount({
-              type: "success",
-              key,
-              accountId: email,
-              metadata: {
-                email,
-                accessToken,
-                refreshToken,
-                groupKeys,
-                primaryGroup,
-              },
-            }, site)
-          },
+          authorize: (inputs) => tokenSignIn(inputs),
         },
       ],
       // 网关额度。
@@ -2747,50 +2717,34 @@ async function trWaitForLogin(session, timeoutMs) {
 }
 
 function tokenRouterBrowserAuthorize(userAgent) {
-  return (async () => {
-    const session = await openBrowserSession(`${TOKENROUTER.panelSite}/login`, {
-      targetPrefix: `${TOKENROUTER.panelSite}/`,
-    })
-    return {
-      url: "",
-      instructions: "在刚打开的浏览器窗口里登录 TokenRouter，登录完插件会自动接手。",
-      method: "auto",
-      opened: true,
-      callback: async () => {
-        try {
-          const found = await trWaitForLogin(session, 5 * 60 * 1000)
-          if (!found) return { type: "failed", error: "登录超时了，请重新发起登录" }
-          const ua = pickUserAgent(null, userAgent)
-          const draft = {
-            panelToken: found.token,
-            metadata: { panelToken: found.token, session: found.session, uid: String(found.user.id) },
-          }
-          const created = await trCreateApiKey(draft, ua)
-          if (!created.ok) return { type: "failed", error: created.message }
-          return {
-            type: "success",
-            access: created.key,
-            refresh: "",
-            expires: 0,
-            panelToken: found.token,
-            accountId: found.user.email,
-            metadata: {
-              email: found.user.email,
-              panelToken: found.token,
-              session: found.session,
-              uid: String(found.user.id),
-              site: "tokenrouter",
-              apiKeyId: created.id,
-            },
-          }
-        } catch (error) {
-          return { type: "failed", error: String(error?.message ?? error).slice(0, 500) }
-        } finally {
-          await session.close()
-        }
-      },
-    }
-  })()
+  return {
+    url: `${TOKENROUTER.panelSite}/console`,
+    instructions:
+      "已在系统默认浏览器打开 TokenRouter 控制台。按 F12 → Application：Local Storage（https://www.tokenrouter.com）里复制 token 与 user（user 里的 id 是用户 ID），Cookies 里复制 session；" +
+      '把三项拼成一行 JSON 粘贴到下面：{"token":"…","session":"…","uid":"…"}',
+    method: "code",
+    callback: async (code) => {
+      const text = String(code ?? "").trim()
+      let obj = null
+      try {
+        obj = JSON.parse(text)
+      } catch {}
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+        const parts = text.split(/[\s|]+/).map((s) => s.trim()).filter(Boolean)
+        if (parts.length >= 3) obj = { token: parts[0], session: parts[1], uid: parts[2] }
+      }
+      if (!obj) {
+        return { type: "failed", error: '没识别到内容：需要 {"token":"…","session":"…","uid":"…"}' }
+      }
+      const inputs = {
+        accessToken: obj.token ?? obj.accessToken ?? "",
+        session: obj.session ?? "",
+        uid: obj.uid ?? obj.userId ?? "",
+        apiKey: obj.apiKey ?? "",
+      }
+      return trTokenAuthorize(inputs)
+    },
+  }
 }
 
 async function trTokenAuthorize(inputs) {
