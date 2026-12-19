@@ -26,7 +26,8 @@
 //    无法程序化登录，只能由用户从浏览器里复制令牌过来（见下面的「网页令牌」）。
 
 import { createHash } from "node:crypto"
-import { readFile, writeFile } from "node:fs/promises"
+import { readdir, readFile, writeFile } from "node:fs/promises"
+import { homedir } from "node:os"
 import { dirname, join as joinPath } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -1027,6 +1028,100 @@ async function persistPanelSession(input, auth, renewed, providerId) {
   }
 }
 
+
+// 从本机浏览器的 Local Storage（Chromium 系：ego lite / Chrome / Edge）里直接读某个站点的
+// auth_token。WorkBuddy / Trae 这些插件用的是站点自己的 OAuth 回调 / 服务端 state 轮询，
+// xingchi 这 9 个站没有那种接口，所以改成直接读浏览器存储文件：用户在哪台浏览器里
+// 登着，就能读到哪台浏览器的令牌（包括已经在用的 ego，不用重新登录）。
+function browserDataRoots() {
+  const roots = []
+  const la = process.env.LOCALAPPDATA || ""
+  const home = homedir()
+  const add = (p) => {
+    if (p && !roots.includes(p)) roots.push(p)
+  }
+  add(joinPath(la, "Citro Labs", "ego lite", "User Data"))
+  add(joinPath(home, "AppData", "Local", "Citro Labs", "ego lite", "User Data"))
+  add(joinPath(la, "Google", "Chrome", "User Data"))
+  add(joinPath(la, "Microsoft", "Edge", "User Data"))
+  add(joinPath(la, "Chromium", "User Data"))
+  return roots
+}
+
+function jwtPayloadOf(token) {
+  try {
+    const part = String(token).split(".")[1]
+    if (!part) return null
+    return JSON.parse(Buffer.from(part.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"))
+  } catch {
+    return null
+  }
+}
+
+async function readBrowserLocalStorageToken(host) {
+  const hostBuf = Buffer.from(String(host || "").toLowerCase(), "latin1")
+  if (!hostBuf.length) return null
+  const jwtRe = /eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{5,}/g
+  let best = null
+  let bestExp = 0
+  for (const root of browserDataRoots()) {
+    let profiles = []
+    try {
+      profiles = await readdir(root, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const ent of profiles) {
+      if (!ent.isDirectory()) continue
+      const dir = joinPath(root, ent.name, "Local Storage", "leveldb")
+      let files = []
+      try {
+        files = await readdir(dir)
+      } catch {
+        continue
+      }
+      for (const f of files) {
+        if (!/\.(ldb|log)$/i.test(f)) continue
+        let buf
+        try {
+          buf = await readFile(joinPath(dir, f))
+        } catch {
+          continue
+        }
+        const low = buf.toString("latin1").toLowerCase()
+        let idx = 0
+        while (true) {
+          idx = low.indexOf(hostBuf.toString("latin1"), idx)
+          if (idx < 0) break
+          const slice = buf.subarray(idx, Math.min(buf.length, idx + 3000)).toString("latin1")
+          const at = slice.indexOf("auth_token")
+          if (at >= 0) {
+            const after = slice.slice(at)
+            jwtRe.lastIndex = 0
+            let m
+            while ((m = jwtRe.exec(after))) {
+              const payload = jwtPayloadOf(m[0])
+              const exp = Number(payload?.exp) || 0
+              if (exp * 1000 > Date.now() + 30000 && exp > bestExp) {
+                let refreshToken = ""
+                const ri = after.indexOf("refresh_token")
+                if (ri >= 0) {
+                  const rm = /((?:rt_|eyJ)[A-Za-z0-9_.-]{20,})/.exec(after.slice(ri + 13, ri + 500))
+                  if (rm) refreshToken = rm[1]
+                }
+                bestExp = exp
+                best = { token: m[0], refreshToken, host: String(host), exp }
+              }
+            }
+          }
+          idx += hostBuf.length
+        }
+      }
+    }
+  }
+  return best
+}
+
 // 浏览器登录：按 jarvisai 插件的做法——把登录页交给系统默认浏览器（用户平时用的那个，
 // 自带已登录缓存），用户从已登录的页面里复制 auth_token 粘回来，插件拿它换 API key。
 // 之前是起一个临时 Chromium 窗口（无缓存、每次都要重新登录），这里改成默认浏览器。
@@ -1035,17 +1130,31 @@ async function browserAuthorize({ panelBase, userAgent, loginSite, name, signIn 
   try {
     host = new URL(loginSite).host
   } catch {}
+  const hostname = String(host).replace(/^www\./i, "").toLowerCase()
   return {
     url: `${loginSite}/login`,
     instructions:
       `已在系统默认浏览器打开 ${name} 登录页（${host}）。` +
-      `如果已登录，按 F12 → Application → Local Storage → ${loginSite}，` +
-      `复制 auth_token（可连同 refresh_token）粘贴到下面；插件会自动用这个会话登录。`,
-    method: "code",
-    callback: async (code) => {
-      const text = String(code ?? "").trim()
-      if (!text) return { type: "failed", error: "没有收到网页令牌" }
-      return signIn({ accessToken: text })
+      `如果浏览器里已经登录过，插件会自动读取登录态完成登录；没登录就在页面上登一下，插件会等它出现。`,
+    method: "auto",
+    callback: async () => {
+      const deadline = Date.now() + 3 * 60 * 1000
+      let lastError = ""
+      while (Date.now() < deadline) {
+        const found = await readBrowserLocalStorageToken(hostname)
+        if (found?.token) {
+          const res = await signIn({ accessToken: found.token, refreshToken: found.refreshToken })
+          if (res?.type === "success") return res
+          lastError = res?.error || ""
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+      }
+      return {
+        type: "failed",
+        error:
+          lastError ||
+          `没有从浏览器里读到 ${name} 的登录态（auth_token）。请确认已在默认浏览器（${host}）登录，或改用「网页令牌」方式手工粘贴。`,
+      }
     },
   }
 }
