@@ -1,4 +1,4 @@
-# magpie-plugin-xingchi
+# magpie-plugin-juhe
 
 星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI、KEY RUO 编程网关，以及 **TokenRouter**、**FreeGG** 的 magpie / OpenCode 供应商插件（本地增强版）。
 

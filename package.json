@@ -1,7 +1,7 @@
 {
-  "name": "magpie-plugin-xingchi",
-  "version": "0.12.0",
-  "description": "magpie provider plugin: 星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI、KEY RUO 编程网关，支持登录、额度与每日签到、TokenRouter、FreeGG",
+  "name": "magpie-plugin-juhe",
+  "version": "0.13.0",
+  "description": "magpie 供应商插件（聚合版）：星驰系九站 + TokenRouter + FreeGG；浏览器登录、余额/用量、每日签到、每站图标",
   "type": "module",
   "main": "./index.mjs",
   "files": [
