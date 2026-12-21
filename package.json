@@ -41,14 +41,14 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/kaipol/magpie-plugin-xingchi.git"
+    "url": "git+https://github.com/x-x-xqh/magpie-plugin-xingchi.git"
   },
   "bugs": {
-    "url": "https://github.com/kaipol/magpie-plugin-xingchi/issues"
+    "url": "https://github.com/x-x-xqh/magpie-plugin-xingchi/issues"
   },
-  "homepage": "https://github.com/kaipol/magpie-plugin-xingchi#readme",
+  "homepage": "https://github.com/x-x-xqh/magpie-plugin-xingchi#readme",
   "magpie": {
-    "icon": "https://raw.githubusercontent.com/kaipol/magpie-plugin-xingchi/main/icon.svg",
+    "icon": "https://raw.githubusercontent.com/x-x-xqh/magpie-plugin-xingchi/main/icon.svg",
     "name": "Xingchi / ChatflowsAI / OmniAI / Apifuli / Apikey Casa / 轻享AI / OpenMinds / AGI / KEY RUO / TokenRouter / FreeGG",
     "summary": {
       "en": "Xingchi, ChatflowsAI, OmniAI, Apifuli, Apikey Casa, 轻享AI, OpenMinds, AGI and KEY RUO coding gateways: browser sign-in, multiple accounts, quota windows, daily check-in and failover-friendly ChatflowsAI streaming. TokenRouter (New-API panel + Responses gateway). FreeGG (cookie session + short-lived access token, Responses-only gateway).",
