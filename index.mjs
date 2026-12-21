@@ -35,7 +35,7 @@ import { openBrowserSession } from "./browser.mjs"
 import { countResponsesModelTurns, countUserInputs, isPersonalUserInput, packResponsesHistory } from "./history.mjs"
 import { createTurnLimitCache, isTurnLimit, parseTurnFeedback, turnLimitScope } from "./turn-limits.mjs"
 import { bufferStreamResponse, inspectStreamTurnLimit } from "./stream-limits.mjs"
-import { SITES, TOKENROUTER, resolveSite, siteAccount } from "./sites.mjs"
+import { SITES, TOKENROUTER, FREEGG, resolveSite, siteAccount } from "./sites.mjs"
 
 const BASE_URL = SITES.xingchi.baseUrl
 
@@ -3024,6 +3024,386 @@ function createTokenRouterPlugin(input, options = {}) {
 }
 
 export const TokenRouterPlugin = (input, options = {}) => createTokenRouterPlugin(input, options)
+
+
+// ---- FreeGG（freegg.app，New API v1.0.0-rc.49）--------------------------------
+// 面板用 GitHub OAuth 登录，浏览器里是 HttpOnly Cookie new_api_refresh（约 30 天，
+// 每次 POST /api/user/auth/refresh 都会轮换、响应 Set-Cookie 给新值）。
+// 用它在 /api/user/auth/refresh 换 15 分钟的 access_token，再以 Bearer 调
+// /api/user/self、/api/data/self、/api/user/models、/api/token/ 等接口。
+// 网关只提供 OpenAI Responses（POST /v1/responses）；/v1/chat/completions 已下线（410）。
+const FREEGG_SITE = "https://freegg.app"
+
+function fgState(auth) {
+  const md = auth?.metadata ?? {}
+  return {
+    cookie: String(md.refreshCookie ?? auth?.refreshCookie ?? "").trim(),
+    accessToken: String(md.accessToken ?? "").trim(),
+    accessExpiresAt: Number(md.accessExpiresAt ?? 0) || 0,
+    uid: String(md.uid ?? md.userId ?? "").trim(),
+  }
+}
+
+async function fgRefreshSession(cookie, ua) {
+  const value = String(cookie ?? "").trim()
+  if (!value) return { ok: false, error: "缺少 new_api_refresh Cookie" }
+  try {
+    const res = await fetch(`${FREEGG_SITE}/api/user/auth/refresh`, {
+      method: "POST",
+      headers: {
+        accept: "application/json, text/plain, */*",
+        cookie: `new_api_refresh=${value}`,
+        origin: FREEGG_SITE,
+        referer: `${FREEGG_SITE}/`,
+        ...(ua ? { "user-agent": ua } : {}),
+      },
+      signal: AbortSignal.timeout(15000),
+    })
+    const text = await res.text()
+    let json
+    try { json = JSON.parse(text) } catch {}
+    let newCookie = ""
+    try {
+      const list = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : []
+      for (const sc of list) {
+        if (sc.startsWith("new_api_refresh=")) newCookie = sc.slice("new_api_refresh=".length).split(";")[0]
+      }
+    } catch {}
+    const d = json?.data ?? {}
+    if (!res.ok || json?.success === false || !d.access_token) {
+      return { ok: false, status: res.status, code: json?.code, error: json?.message || `FreeGG 会话刷新失败（HTTP ${res.status}）` }
+    }
+    return {
+      ok: true,
+      accessToken: d.access_token,
+      accessExpiresAt: Number(d.access_expires_at) || 0,
+      user: d.user ?? {},
+      session: d.session ?? {},
+      cookie: newCookie || value,
+    }
+  } catch (err) {
+    return { ok: false, error: String(err?.message ?? err).slice(0, 200) }
+  }
+}
+
+async function fgApi(token, path, { method = "GET", body, ua, timeout = 12000 } = {}) {
+  try {
+    const headers = { accept: "application/json, text/plain, */*", authorization: `Bearer ${token}`, origin: FREEGG_SITE, referer: `${FREEGG_SITE}/` }
+    if (ua) headers["user-agent"] = ua
+    if (body !== undefined) headers["content-type"] = "application/json"
+    const res = await fetch(FREEGG_SITE + path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(timeout),
+    })
+    const text = await res.text()
+    let json
+    try { json = JSON.parse(text) } catch {}
+    return { status: res.status, ok: res.ok && json?.success !== false, data: json?.data, json, message: json?.message || "" }
+  } catch (err) {
+    return { status: 0, ok: false, message: String(err?.message ?? err) }
+  }
+}
+
+async function fgPersistSession(input, auth, updated) {
+  try { auth.metadata = { ...(auth.metadata ?? {}), ...updated } } catch {}
+  try {
+    await input?.client?.auth?.set?.({
+      path: { id: FREEGG.id },
+      body: {
+        type: "api",
+        key: apiKeyOf(auth),
+        ...(auth?.accountId ? { accountId: auth.accountId } : {}),
+        metadata: { ...(auth?.metadata ?? {}), ...updated },
+      },
+    })
+  } catch {}
+  return updated
+}
+
+async function fgEnsureSession(input, auth, ua) {
+  const st = fgState(auth)
+  const now = Math.floor(Date.now() / 1000)
+  if (st.accessToken && st.accessExpiresAt > now + 30) {
+    return { ok: true, token: st.accessToken, accessExpiresAt: st.accessExpiresAt }
+  }
+  if (!st.cookie) return { ok: false, error: "没有 FreeGG 网页会话（new_api_refresh Cookie）" }
+  const r = await fgRefreshSession(st.cookie, ua)
+  if (!r.ok) return { ok: false, error: r.error || "FreeGG 网页会话已过期" }
+  const updated = {
+    accessToken: r.accessToken,
+    accessExpiresAt: r.accessExpiresAt,
+    refreshCookie: r.cookie,
+    ...(r.user?.id ? { uid: String(r.user.id) } : {}),
+    ...(r.user?.username ? { username: r.user.username } : {}),
+  }
+  await fgPersistSession(input, auth, updated)
+  return { ok: true, token: r.accessToken, accessExpiresAt: r.accessExpiresAt }
+}
+
+async function fgListTokens(token, ua) {
+  const res = await fgApi(token, "/api/token/?p=1&size=100", { ua })
+  return Array.isArray(res.data?.items) ? res.data.items : []
+}
+
+async function fgFetchTokenKey(token, id, ua) {
+  const res = await fgApi(token, `/api/token/${id}/key`, { method: "POST", ua })
+  const raw = typeof res.data?.key === "string" ? res.data.key : typeof res.data === "string" ? res.data : ""
+  if (!raw) return null
+  return raw.startsWith("sk-") ? raw : `sk-${raw}`
+}
+
+// 找名为 magpie 的令牌复用；没有就新建一把（这个版本创建接口不返回 key，
+// 需要用 POST /api/token/<id>/key 再取一次）。
+async function fgFindOrCreateKey(token, ua) {
+  try {
+    let items = await fgListTokens(token, ua)
+    const existing = items.find((it) => it?.name === "magpie" && it?.status === 1)
+    if (existing?.id) {
+      const k = await fgFetchTokenKey(token, existing.id, ua)
+      if (k) return { ok: true, key: k, id: existing.id, reused: true }
+    }
+    const beforeIds = new Set(items.map((it) => it?.id))
+    const createBody = {
+      name: "magpie",
+      remain_quota: 0,
+      unlimited_quota: true,
+      expired_time: -1,
+      model_limits_enabled: false,
+      model_limits: "",
+      group: "",
+      auto_groups_mode: "inherit",
+      auto_groups: [],
+      cross_group_retry: true,
+    }
+    const made = await fgApi(token, "/api/token/", { method: "POST", body: createBody, ua })
+    if (!made.ok) return { ok: false, error: made.message || `创建 API key 失败（HTTP ${made.status}）` }
+    items = await fgListTokens(token, ua)
+    const fresh = items.find((it) => it?.name === "magpie" && !beforeIds.has(it?.id)) || items.find((it) => !beforeIds.has(it?.id))
+    if (!fresh?.id) return { ok: false, error: "API key 已创建，但令牌列表里没找到它" }
+    const k = await fgFetchTokenKey(token, fresh.id, ua)
+    if (!k) return { ok: false, error: "API key 已创建，但读取完整 key 失败" }
+    return { ok: true, key: k, id: fresh.id, created: true }
+  } catch (err) {
+    return { ok: false, error: String(err?.message ?? err).slice(0, 200) }
+  }
+}
+
+async function fgReadUsage(input, auth, ua) {
+  const st = fgState(auth)
+  if (!st.cookie) {
+    return { plan: "API Key", windows: [{ name: "网页会话", display: "仅 API Key 模式（无法查询余额与用量）", aside: true }] }
+  }
+  const sess = await fgEnsureSession(input, auth, ua)
+  if (!sess.ok) return { signIn: "expired", error: sess.error || "FreeGG 网页会话已过期", windows: [] }
+  const token = sess.token
+  const nowSec = Math.floor(Date.now() / 1000)
+  const shifted = new Date(Date.now() + BEIJING_OFFSET_MS)
+  const dayStartSec = Math.floor((Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()) - BEIJING_OFFSET_MS) / 1000)
+  const [selfRes, usageRes, statusRes] = await Promise.all([
+    fgApi(token, "/api/user/self", { ua }),
+    fgApi(token, `/api/data/self/?start_timestamp=${dayStartSec}&end_timestamp=${nowSec}&default_time=1d&timezone=Asia/Shanghai`, { ua }),
+    fetch(`${FREEGG_SITE}/api/status`, { headers: { accept: "application/json", ...(ua ? { "user-agent": ua } : {}) }, signal: AbortSignal.timeout(9000) }).then((r) => r.json()).catch(() => null),
+  ])
+  if (selfRes.status === 401) return { signIn: "expired", error: "FreeGG 会话已过期，请重新登录或粘贴新的 new_api_refresh Cookie", windows: [] }
+  if (!selfRes.ok) return { error: selfRes.message || `FreeGG 面板读取失败（HTTP ${selfRes.status}）`, windows: [] }
+  const user = selfRes.data ?? {}
+  const statusData = statusRes?.data && typeof statusRes.data === "object" ? statusRes.data : statusRes ?? {}
+  const quotaPerUnit = Number(statusData?.quota_per_unit) || 500000
+  const money = (v) => `$${(Number(v) || 0).toFixed(2)}`
+  const buckets = Array.isArray(usageRes.data) ? usageRes.data : Array.isArray(usageRes.data?.items) ? usageRes.data.items : []
+  const todayRequests = buckets.reduce((a, b) => a + (Number(b?.count) || 0), 0)
+  const todayTokens = buckets.reduce((a, b) => a + (Number(b?.token_used) || (Number(b?.prompt_tokens) || 0) + (Number(b?.completion_tokens) || 0)), 0)
+  const todayQuota = buckets.reduce((a, b) => a + (Number(b?.quota) || 0), 0)
+  const todayUsd = todayQuota / quotaPerUnit
+  const totalUsd = (Number(user.used_quota) || 0) / quotaPerUnit
+  const balance = (Number(user.quota) || 0) / quotaPerUnit
+  const windows = []
+  windows.push({ name: "账户余额", display: `${money(balance)} USD`, aside: true })
+  windows.push({ name: "今日消耗", display: `${money(todayUsd)} · ${todayRequests} 次请求 · ${todayTokens} tokens`, aside: true })
+  windows.push({
+    name: "用量概览",
+    display: `今日 ${money(todayUsd)} · 累计 ${money(totalUsd)} · ${todayRequests} 次请求 · ${todayTokens} tokens`,
+    aside: true,
+  })
+  return { user: user.username || user.email || emailOf(auth) || undefined, plan: "钱包余额", balance: `${balance.toFixed(2)} USD`, windows }
+}
+
+async function fgTokenAuthorize(inputs) {
+  const raw = String(inputs?.refreshCookie ?? inputs?.cookie ?? "").trim()
+  let cookie = raw
+  const m = /new_api_refresh=([^;]+)/.exec(raw)
+  if (m) cookie = m[1].trim()
+  const explicitKey = String(inputs?.apiKey ?? "").trim()
+  if (!cookie) return { type: "failed", error: "缺少 new_api_refresh Cookie" }
+  const ua = pickUserAgent(null, "")
+  const r = await fgRefreshSession(cookie, ua)
+  if (!r.ok) return { type: "failed", error: `FreeGG 会话无效：${r.error || ""}` }
+  let key = explicitKey
+  let keyId
+  if (!key) {
+    const k = await fgFindOrCreateKey(r.accessToken, ua)
+    if (!k.ok) return { type: "failed", error: k.error }
+    key = k.key
+    keyId = k.id
+  }
+  const user = r.user ?? {}
+  return {
+    type: "success",
+    key,
+    accountId: user.username || user.email || undefined,
+    metadata: {
+      site: "freegg",
+      ...(user.username ? { username: user.username } : {}),
+      ...(user.email ? { email: user.email } : {}),
+      ...(user.id ? { uid: String(user.id) } : {}),
+      accessToken: r.accessToken,
+      accessExpiresAt: r.accessExpiresAt,
+      refreshCookie: r.cookie,
+      ...(keyId !== undefined ? { apiKeyId: keyId } : {}),
+    },
+  }
+}
+
+function freeggBrowserAuthorize() {
+  return {
+    url: `${FREEGG_SITE}/dashboard/overview`,
+    instructions:
+      "已在系统默认浏览器打开 FreeGG 控制台。没登录就先登录（GitHub）。然后按 F12 → Application → Cookies → https://freegg.app → 复制 new_api_refresh 的值，粘贴到下面。",
+    method: "code",
+    callback: async (code) => fgTokenAuthorize({ refreshCookie: String(code ?? "").trim() }),
+  }
+}
+
+function createFreeGGPlugin(input, options = {}) {
+  const baseUrl = String(options?.baseUrl ?? FREEGG.baseUrl).replace(/\/+$/, "")
+  const userAgent = resolveUserAgent(options?.userAgent)
+  return {
+    config: async (cfg) => {
+      cfg.provider ??= {}
+      cfg.provider[FREEGG.id] ??= {
+        name: FREEGG.name,
+        npm: "@ai-sdk/openai", // OpenAI Responses
+        api: baseUrl,
+        models: Object.fromEntries(Object.entries(MODELS).map(([id, spec]) => [id, modelEntry(spec, id)])),
+      }
+    },
+
+    auth: {
+      provider: FREEGG.id,
+      ...(FREEGG.icon ? { icon: FREEGG.icon } : {}),
+      methods: [
+        {
+          type: "oauth",
+          label: "FreeGG 浏览器登录（默认浏览器 + 粘贴 new_api_refresh Cookie）",
+          authorize: async () => freeggBrowserAuthorize(),
+        },
+        {
+          type: "api",
+          label: "FreeGG 刷新 Cookie（可查余额与用量）",
+          prompts: [
+            { type: "password", key: "refreshCookie", message: "new_api_refresh Cookie 值", placeholder: "DevTools → Application → Cookies → new_api_refresh" },
+            { type: "password", key: "apiKey", message: "API key（留空则自动新建/复用名为 magpie 的 key）", placeholder: "sk-…" },
+          ],
+          authorize: fgTokenAuthorize,
+        },
+        {
+          type: "api",
+          label: "FreeGG API key",
+          placeholder: "sk-…",
+          prompts: [{ type: "password", key: "apiKey", message: "FreeGG API key", placeholder: "sk-…" }],
+          async authorize(inputs) {
+            const key = String(inputs?.apiKey ?? "").trim()
+            if (!key) return { type: "failed", error: "缺少 API key" }
+            return { type: "success", key, metadata: { site: "freegg" } }
+          },
+        },
+      ],
+
+      async usage(getAuth) {
+        const auth = await getAuth()
+        if (!auth) return { error: "账号未登录", windows: [] }
+        if (!apiKeyOf(auth)) return { error: "没有 API key", windows: [] }
+        try {
+          return await fgReadUsage(input, auth, pickUserAgent(null, userAgent))
+        } catch (err) {
+          return { error: String(err?.message ?? err), windows: [] }
+        }
+      },
+
+      async refresh() {
+        return {}
+      },
+
+      async loader(getAuth) {
+        const auth = await getAuth()
+        const key = apiKeyOf(auth)
+        if (!key) return {}
+        return {
+          baseURL: baseUrl,
+          apiKey: key,
+          async fetch(req, init) {
+            const headers = new Headers(init?.headers ?? req?.headers)
+            if (sameOriginAsBase(req, baseUrl)) {
+              if (!headers.get("authorization") && !headers.has("x-api-key")) {
+                headers.set("authorization", `Bearer ${key}`)
+              }
+            } else {
+              headers.delete("authorization")
+              headers.delete("x-api-key")
+            }
+            return fetch(req, { ...init, headers })
+          },
+        }
+      },
+    },
+
+    provider: {
+      id: FREEGG.id,
+      async models(provider, { auth } = {}) {
+        const key = apiKeyOf(auth)
+        if (!key) return provider.models
+        const ua = pickUserAgent(null, userAgent)
+        try {
+          const res = await fetch(`${baseUrl}/models`, {
+            headers: { authorization: `Bearer ${key}`, "user-agent": ua },
+            signal: AbortSignal.timeout(20000),
+          })
+          if (!res.ok) return provider.models
+          const body = await res.json()
+          if (!Array.isArray(body?.data)) return provider.models
+          const out = {}
+          for (const row of body.data) {
+            const id = row?.id
+            if (!id || typeof id !== "string") continue
+            const bare = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id
+            const spec = MODELS[bare] ?? CLAUDE_OPUS_MODELS[bare]
+            // FreeGG 只提供 OpenAI Responses API：wireEntry 默认 @ai-sdk/openai 即 Responses
+            out[id] = wireEntry(
+              spec
+                ? modelEntry({ ...spec, name: spec.name }, bare)
+                : {
+                    id: bare,
+                    name: row.display_name ?? row.name ?? bare,
+                    limit: liveModelLimit(bare),
+                    reasoning: false,
+                    tool_call: true,
+                    modalities: { input: ["text"] },
+                  },
+              { apiId: id, name: modelDisplayName(bare, row.display_name ?? row.name ?? bare), baseUrl, reasoning: spec !== undefined },
+            )
+          }
+          return Object.keys(out).length ? out : provider.models
+        } catch {
+          return provider.models
+        }
+      },
+    },
+  }
+}
+
+export const FreeGGPlugin = (input, options = {}) => createFreeGGPlugin(input, options)
 
 export const ChatflowsAIPlugin = (input, options = {}) =>
   singleSitePlugin(input, options, SITES.chatflowsai)
