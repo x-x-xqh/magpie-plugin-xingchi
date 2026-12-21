@@ -1,6 +1,6 @@
 # magpie-plugin-xingchi
 
-星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 编程网关的 magpie / OpenCode 供应商插件。
+星驰、ChatflowsAI、OmniAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI、KEY RUO 编程网关，以及 **TokenRouter**、**FreeGG** 的 magpie / OpenCode 供应商插件（本地增强版）。
 
 | 站点 | API 网关 | 账号面板 |
 | --- | --- | --- |
@@ -13,10 +13,19 @@
 | OpenMinds | <https://openminds.one> | <https://openminds.one> |
 | AGI | <https://agi.zyxzy.top> | <https://agi.zyxzy.top> |
 | KEY RUO | <https://api.keyruo.com> | <https://api.keyruo.com> |
+| TokenRouter | <https://api.tokenrouter.com/v1> | <https://www.tokenrouter.com> |
+| FreeGG | <https://freegg.app/v1> | <https://freegg.app> |
 
-九个站点共用 Responses 协议适配、余额读取与签到处理（OpenMinds、AGI、KEY RUO 没有签到活动）；动态对话限制只用于需要的站点，
+星驰系九个站点共用 Responses 协议适配、余额读取与签到处理（OpenMinds、AGI、KEY RUO 没有签到活动）；动态对话限制只用于需要的站点，
 Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 明确关闭轮次学习与历史封装。下面带日期的线上实测记录来自星驰，
 不代表其他站点也已完成真实账号验证；各站点的具体模型、分组、签到活动及轮次上限以上游返回为准。
+
+**本仓库在原始九站基础上新增/改动的部分**（详见「TokenRouter 与 FreeGG」与文末「改动记录」）：
+
+- 新增两个供应商：**TokenRouter**（New-API 面板 + OpenAI Chat Completions 网关）与 **FreeGG**（New API v1.0.0-rc.49 面板 + 仅 OpenAI Responses 网关，无签到）；
+- **每个站点都带自己的图标**：`auth.icon` 取自该站自己的 favicon / logo（原九站 + TokenRouter 用 tokenrouter 的 logo、OpenMinds 用 openminds 的 favicon、FreeGG 用 freegg 的 `logo.png`）；
+- 所有站点账号卡片新增**「用量概览」**窗口：`今日 $x · 累计 $y · N 次请求 · M tokens`（来自面板 `usage/dashboard/stats`，`aside: true`）；
+- **浏览器登录改版**：不再起临时 Chromium 窗口，改为打开系统默认浏览器（正在用的 ego，自带登录缓存）并由插件直接读浏览器 Local Storage 取 `auth_token`，或按站点提示粘贴 Cookie/令牌。
 
 网关是 OpenAI Responses 兼容的编程客户端网关，只放行已知的编程客户端；插件负责
 三件网关特有的事：**User-Agent 白名单**、**Responses 协议改写**和**每日签到**。
@@ -26,7 +35,9 @@ Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 明确关闭轮�
 ```sh
 magpie plugin add kaipol/magpie-plugin-xingchi      # 从 GitHub 装
 magpie plugin login xingchi                        # 或 chatflowsai / omniai / apifuli / apikey-casa / qingxiang / openminds / agi / keyruo
-magpie provider test xingchi                       # 冒烟
+magpie plugin test xingchi                       # 冒烟
+magpie plugin login tokenrouter                   # TokenRouter（New-API 面板）
+magpie plugin login freegg                        # FreeGG（New API rc.49，需 new_api_refresh Cookie）
 magpie quota                                       # 看额度
 ```
 
@@ -36,7 +47,7 @@ magpie quota                                       # 看额度
 magpie plugin add ./magpie-plugin-xingchi
 ```
 
-插件向 Magpie 提供九个**独立供应商**，分别登录、分别保存账号：
+插件向 Magpie 提供十一个**独立供应商**，分别登录、分别保存账号：
 
 | 供应商 | 登录命令 | 模型 id 前缀 |
 | --- | --- | --- |
@@ -49,16 +60,19 @@ magpie plugin add ./magpie-plugin-xingchi
 | `openminds` | `magpie plugin login openminds` | `openminds/…` |
 | `agi` | `magpie plugin login agi` | `agi/…` |
 | `keyruo` | `magpie plugin login keyruo` | `keyruo/…` |
+| `tokenrouter` | `magpie plugin login tokenrouter` | `tokenrouter/…` |
+| `freegg` | `magpie plugin login freegg` | `freegg/…`（若已有同名自定义供应商，magpie 会把插件 id 显示为 `freegg-plugin`） |
 
-每个供应商都有浏览器登录、API key 和网页令牌三种方式；账号、额度、签到、
+星驰系九个供应商都有浏览器登录、API key 和网页令牌三种方式；账号、额度、签到、
 分组模型列表和请求转发都只属于该供应商。同一邮箱在不同站点是两个独立账号，互不覆盖。
 Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 只适配签到/余额和常规供应商能力，
 **不使用对话轮次学习与历史封装**。
 
-浏览器登录会打开对应站点的 `/login`，每次使用独立的临时 profile。网页令牌格式
-与下文相同，需从对应站点获取；只有 API key 时选择该供应商的「API key」方式。
+浏览器登录现在会打开**系统默认浏览器**（你正在用的 ego，自带登录缓存），不是临时 profile：
+插件直接读取浏览器 Local Storage 的 `auth_token` 自动完成登录（详见下节）。
+TokenRouter 与 FreeGG 的登录方式见「TokenRouter 与 FreeGG」章节。
 
-`userAgent`、`historyPacking` 等通用选项作用于九个供应商。`baseUrl`、`panelBaseUrl`
+`userAgent`、`historyPacking` 等通用选项作用于原有九个站点供应商；TokenRouter / FreeGG 为独立实现，不参与这些轮次/历史选项。`baseUrl`、`panelBaseUrl`
 只覆盖星驰地址，不会把其他站点的账号改道到这个地址。
 浏览器登录默认使用站点面板地址；自定义网关对应其他登录面板时，需同时设置 `panelBaseUrl`。
 
@@ -82,27 +96,25 @@ ChatflowsAI、Apifuli、Apikey Casa、轻享AI、OpenMinds、AGI 与 KEY RUO 不
 
 ### 浏览器登录（推荐）
 
-选「Xingchi 浏览器登录」后，插件会起一个独立的 Chrome / Edge 窗口并打开
-<https://xingchiapi.com/login>。你在那个窗口里正常登录（邮箱密码 + Turnstile，
-或者 linux.do / GitHub 第三方登录都行），**登录完插件自动接手**，不用复制任何东西。
+选任意星驰系站点的「浏览器登录」后，magpie 会调用 `authorize()` 返回的 `url`
+（`<站点>/login`），用**系统默认浏览器**打开它——也就是你平时在用的 ego，已经登录过的
+站点直接就是登录状态。插件不会起临时窗口，也不需要你的密码。
 
-插件做的是：给浏览器开一个调试端口，用 CDP 读页面里的
-`localStorage.auth_token` / `refresh_token`，再拿这个会话去面板的
-`/api/v1/keys` 挑一把（或新建一把）API key 供网关用。整个过程不需要你的密码。
+插件做的是：轮询读取本机 Chromium 系浏览器（ego lite / Chrome / Edge / Chromium）的
+Local Storage leveldb（`…\User Data\Profile *\Local Storage\leveldb\*.ldb|*.log`），
+找该站点 host 后面 `auth_token` 位置的 JWT，校验 `exp` 未过期并顺带取 `refresh_token`，
+再拿这个会话去面板 `/api/v1/keys` 挑一把（或新建一把）API key 供网关用。读到后 1~3 秒内
+自动完成；3 分钟读不到会提示改用「网页令牌」手工粘贴。
 
-每次登录都会创建全新的独立浏览器 profile，存放在以下目录的 `login-*` 子目录中：
+> 旧版本是起一个独立的 Chrome / Edge 窗口并用 CDP 读 localStorage（每次都是全新
+> profile，要重新登录、也没有缓存）。现在已废弃那套，改为默认浏览器 + 直接读浏览器存储。
+
+浏览器存储位置（只读，不修改浏览器数据）：
 
 | 平台 | 路径 |
 | --- | --- |
-| Windows | `%LOCALAPPDATA%\magpie\xingchi-browser` |
-| macOS / Linux | `~/.config/magpie/xingchi-browser` |
-
-每次都需要在新窗口里登录或选择账号，避免添加账号时自动接收上次的登录状态。
-窗口关闭后会尝试删除本次临时 profile；旧版本留下的 profile 不会被复用。
-已添加到 Magpie 的账号凭据仍各自保存，不受临时 profile 清理影响。可以用环境变量改：
-
-- `XINGCHI_BROWSER` —— 指定浏览器可执行文件（默认自动找 Chrome / Edge）
-- `XINGCHI_PROFILE` —— 指定临时 profile 的父目录，每次登录仍创建新的 `login-*` 子目录
+| Windows | `%LOCALAPPDATA%\Citro Labs\ego lite\User Data`、`%LOCALAPPDATA%\Google\Chrome\User Data`、`%LOCALAPPDATA%\Microsoft\Edge\User Data`、`%LOCALAPPDATA%\Chromium\User Data` |
+| 老的环境变量 | `XINGCHI_BROWSER` / `XINGCHI_PROFILE` 已不再用于登录流程 |
 
 ### 为什么签到不能只靠 API key
 
@@ -139,7 +151,7 @@ magpie plugin login chatflowsai  # ChatflowsAI 是另一个供应商
 
 插件会把面板里的邮箱作为账号标识（`accountId`）交给 magpie。同一供应商内不同邮箱
 会被存成不同账号，在供应商页和路由组里可以分别选、分别签到、分别看额度；
-同一供应商用同一个邮箱重复登录则是更新原账号。九个供应商之间账号完全独立，互不覆盖。
+同一供应商用同一个邮箱重复登录则是更新原账号。所有供应商之间账号完全独立，互不覆盖。
 
 ### 专属额度
 
@@ -739,6 +751,91 @@ Claude 的 `max` 始终保留，不受该开关影响。
 
 用了「网页令牌」登录时，账号卡片上还会多一个「每日签到」的窗口，显示今天是否已签、
 累计签到次数。这是 `aside` 窗口，不参与路由决策。
+
+**「用量概览」窗口（2026-12-18 新增，所有站点）。** 除上述窗口外，每个站点的账号卡片都新增
+「用量概览」窗口，显示 `今日 $x · 累计 $y · N 次请求 · M tokens`（`aside: true`）。
+星驰系站点来自面板 `usage/dashboard/stats` 的 `today_*` / `total_*` 字段（TokenRouter / FreeGG 为各自面板接口）；
+这需要面板会话令牌（浏览器登录或网页令牌方式），只有 API key 的账号只能显示余额/无面板数据。
+
+## TokenRouter 与 FreeGG（扩展站点，2026-12-18 / 12-21）
+
+这两家不是星驰系 Sub2API 面板，单独实现（`createTokenRouterPlugin` / `createFreeGGPlugin`，
+导出 `TokenRouterPlugin` / `FreeGGPlugin`，不在 `SITES` 里）。
+
+### TokenRouter（tokenrouter.com）
+
+- 控制台 `https://www.tokenrouter.com` 是 New-API 系；面板 API 在
+  `https://tokenrouter-backend-api.tokenrouter.com/backend-api`，**鉴权三件套缺一不可**：
+  `Authorization: Bearer <localStorage.token>` + `Cookie: session=<HttpOnly session>` + `TokenRouter-User: <uid>`。
+  另有 `Origin/Referer: https://www.tokenrouter.com/`。
+- 网关 `https://api.tokenrouter.com/v1`：**OpenAI Chat Completions（`/v1/chat/completions`）为主协议**
+  （插件 config provider `npm: "@ai-sdk/openai-compatible"`，模型条目 `api.npm` 同）。`/v1/responses`
+  虽能通，但底层是 Chat 引擎转的，不支持 `prompt_cache_key` / `prompt_cache_retention` / `store` /
+  `include` / `truncation` / `previous_response_id` / `text.verbosity`，所以插件在 loader 里仍保留
+  `trSanitizeInit/trSanitizeBodyText` 剥离这些字段做兜底（如果客户端走 Responses）。
+- 登录方式：浏览器登录（默认浏览器打开控制台，粘贴 `{"token":"…","session":"…","uid":"…"}` 三合一 JSON）、
+  API key（仅转发）、网页令牌（token / session / uid / 可选 apiKey）。
+- 登录成功后默认新建（或复用）名为 `magpie` 的 API key（`POST /api/token/` 创建后立即返回完整 key，无 `sk-` 前缀需补）。
+  过期时间 30 天（`expired_time=-1` 永不过期需 IP 白名单 /24 或更窄，`0.0.0.0/0` 被拒）。
+- 用量窗口：账户余额 / 今日消耗 / 用量概览。额度换算 `quota_per_unit=500000`（USD），
+  面板数据来自 `/api/user/self`、`/api/user/self/balance`、`/api/data/self`、`/api/status`。
+  余额为 0 的账号调用付费模型返回 403 `insufficient_user_quota`；免费模型可用。
+- 已知：`z-ai/glm-5.3-flash-free` 上游会挂起（45s 超时），`deepseek/deepseek-v4.1-flash-1214-free` 正常。
+
+### FreeGG（freegg.app）
+
+- New API **v1.0.0-rc.49**（`/api/status` 的 `version`）；面板与网关同域 `https://freegg.app`，网关 `https://freegg.app/v1`。
+- 站点图标：`https://freegg.app/logo.png` 压到 128×128 PNG 存为 `FREEGG.icon`。
+- **鉴权（和 TokenRouter 完全不同）**：
+  - 面板是 GitHub OAuth 登录；浏览器里是 HttpOnly Cookie `new_api_refresh`（path `/api/user/auth`，约 30 天），
+    登录状态不在 localStorage（localStorage 只有 status / system-config-storage 之类）。
+  - `POST /api/user/auth/refresh`（Cookie: `new_api_refresh=<值>`）→ `{success, data:{access_token, access_expires_at,
+    token_type:"Bearer", session:{…}, user:{id, username, role, quota, used_quota, group, request_count, …}}}`
+  - `access_token` 仅 **15 分钟**；响应 **Set-Cookie 轮换** `new_api_refresh`，插件把新值写回 metadata 并
+    （调试期）同步回 ego 的 cookie，否则两边的 cookie 链会失步被踢回 `/sign-in`。
+  - 用 `Authorization: Bearer <access_token>` 调面板接口：`/api/user/self`、`/api/user/self/groups`、
+    `/api/user/models`、`/api/token/?p=1&size=100`、`/api/data/self`、`/api/log/self/stat`、`/api/log/self/`。
+  - `POST /api/token/` 创建令牌**只返回 `{message, success}` 没有 data**；随后要
+    `GET /api/token/?p=1&size=100` 找新 id，再 `POST /api/token/<id>/key` 拿 48 位 key（补 `sk-`）。
+    已有的 `dsh` 令牌 id=10250，插件自动建的 `magpie` 令牌 id=10260。
+  - 没有签到：`/api/status.checkin_enabled=false`，`/api/user/checkin` 返回 "Check-in feature is not enabled"。
+  - `/api/user/self/balance` 404（没有这个接口）；`/api/user/token` 403（系统级 access token，普通用户拿不到）。
+  - `GET /api/usage/token`（API key Bearer）→ `{data:{unlimited_quota, user_quota:{total_available, total_used}, …}}`，
+    magpie 自带的新 API 余额探测会用它（÷500000 → $）。
+- **网关只提供 OpenAI Responses API**：
+  - `GET /v1/models` → `gpt-6.1-sol`（`owned_by: advanced_custom`，`supported_endpoint_types: ["openai","anthropic","openai-response"]`），当前账号只看到 1 个模型。
+  - `POST /v1/chat/completions` → **410 endpoint_retired**：FreeGG 现在只服务 `POST /v1/responses`，Chat Completions 与 Anthropic Messages 已下线。
+  - 所以插件 `npm: "@ai-sdk/openai"`（Responses），**不是** `@ai-sdk/openai-compatible`。
+  - 2026-12-21 实测 `POST /v1/responses` 返回 **401 "无效的令牌"**（`magpie provider test freegg-plugin` 同样）：
+    响应头 `x-oneapi-request-id` 与 body 里的 request id 不同，站点 `/api/log/self` 记录为
+    `status_code=401, error_type: openai_error, request_path:/v1/responses`（type=5 错误日志），
+    `dsh` 与新建 `magpie` token 都一样 → **freegg 上游渠道返回的 401，站点侧问题**，与插件协议/key 无关。
+- 登录方法：oauth「FreeGG 浏览器登录」（默认浏览器打开控制台 + 粘贴 `new_api_refresh` Cookie 值）、
+  网页令牌「FreeGG 刷新 Cookie」（`new_api_refresh` 值，可带整段 `new_api_refresh=…`，可选 API key）、「FreeGG API key」。
+- 用量窗口：账户余额 / 今日消耗 / 用量概览（`quota_per_unit=500000`，`user.quota/500000` → 余额，`used_quota/500000` → 累计，
+  今日来自 `/api/data/self` 小时桶）。2026-12-20 为 $100，次日 +$20 每日额度 → $120。
+- ⚠️ 若 magpie 里已有用户手工创建的 `id=freegg` 的 custom 供应商（protocol responses，key 是 dsh 的），
+  插件 provider 会被 magpie 命名为 **`freegg-plugin`**；`magpie quota freegg-plugin` / `magpie provider freegg-plugin`
+  才是本插件，`magpie quota freegg` 是那个旧 custom 供应商。
+
+### 自动同步
+
+插件仓库：<https://github.com/x-x-xqh/magpie-plugin-xingchi>（private，main）。
+Windows 计划任务 `magpie-plugin-xingchi-sync`（每 5 分钟）运行会话目录 `同步插件到GitHub.ps1`：
+`magpie-plugin-xingchi-current/` → robocopy 到 `github-repo/` → `git add -A` → commit `sync: <时间>` → push；
+无改动不提交。仓库另含 `插件结构与接入说明.md`（完整接入标准、每站字段、探站脚本说明、历次排障记录）。
+
+## 改动记录（相对原始九站 README）
+
+| 日期 | 改动 |
+| --- | --- |
+| 2026-12-18 | 给每站加自己的 `auth.icon`（站点 favicon/logo）；新增「用量概览」窗口（今日/累计/请求/tokens） |
+| 2026-12-18 | 接入 **TokenRouter**：New-API 面板三件套鉴权 + 余额/用量窗口 + API key 自动创建；协议确定为 **OpenAI Chat Completions**（`@ai-sdk/openai-compatible`）；保留 Responses 字段剥离兜底 |
+| 2026-12-18 | 浏览器登录改走**系统默认浏览器**（ego，带缓存） |
+| 2026-12-19 | 星驰系站点浏览器登录进一步自动化：直接读本机浏览器 Local Storage leveldb 的 `auth_token`（ego/Chrome/Edge），不用手工粘贴（参考 jarvisai 的 default-browser 流程；WorkBuddy/Trae 用的是站点 OAuth 回调/state 轮询） |
+| 2026-12-19 | OpenMinds 面板会话过期排障：网页 JWT 过期 + 无 refresh_token → 读 ego localStorage 新 token 写回 `plugin-auth.json` |
+| 2026-12-21 | 接入 **FreeGG**：`new_api_refresh` Cookie → 15 分钟 `access_token`（轮换 cookie）；仅 Responses 网关；无签到；provider 名 `freegg-plugin`（避开已有 custom `freegg`） |
+| 2026-12-19 | 插件推到 GitHub `x-x-xqh/magpie-plugin-xingchi`（private）+ 文档 `插件结构与接入说明.md` + Windows 计划任务每 5 分钟自动同步 |
 
 ## 自行测试
 
