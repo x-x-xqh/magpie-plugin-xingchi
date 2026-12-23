@@ -84,6 +84,8 @@ const DEFAULT_UA = UA_PRESETS[DEFAULT_UA_KEY]
 // 所以星驰的 OpenAI 模型请求统一改写成 Codex 的 UA + originator 头，其它站点维持原逻辑。
 const XINGCHI_CODEX_UA = "codex_cli_rs/0.179.0"
 const XINGCHI_CODEX_ORIGINATOR = "codex_cli_rs"
+// [XINGCHI_KEYRUO_MARKER] KEY RUO（api.keyruo.com）与星驰同款客户端校验：OpenAI 模型只放行 Codex 客户端头。
+const CODEX_CLIENT_SITES = new Set(["xingchi", "keyruo"])
 
 // [XINGCHI_SANITIZE_MARKER] 星驰 OpenAI 模型的内容审计会按整段 system 提示词与会话 ID 拦截：
 //   - DSH 默认系统提示词（含 HARD OUTPUT RULES / prompt-inject.md 大段安全关键词）会命中
@@ -2280,12 +2282,12 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                 }
               } catch {}
               serialized = normalizeResponsesBody(originalText, await packingOptions())
-              if (site.id === "xingchi") serialized = xingchiSanitizeBody(serialized)
+              if (CODEX_CLIENT_SITES.has(site.id)) serialized = xingchiSanitizeBody(serialized)
               body = encode(serialized)
               replayable = true
             }
             // 星驰的 OpenAI 模型只认 Codex 客户端：强制 Codex UA + originator 头。
-            const xingchiCodex = site.id === "xingchi" && !claudeRequest
+            const xingchiCodex = CODEX_CLIENT_SITES.has(site.id) && !claudeRequest
             if (xingchiCodex) {
               xingchiSanitizeHeaders(headers)
             } else if (!claudeRequest) {
@@ -2445,7 +2447,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
         if (!key) return provider.models
         const ua = pickUserAgent(null, userAgent)
         // 星驰的 OpenAI 模型只放行 Codex 客户端；工具能力探测也带上 Codex UA。
-        const probeUa = site.id === "xingchi" ? XINGCHI_CODEX_UA : ua
+        const probeUa = CODEX_CLIENT_SITES.has(site.id) ? XINGCHI_CODEX_UA : ua
         const token = String(panelTokenOf(auth) ?? "").trim()
 
         // 有面板会话：只用现有 key 列分组模型，刷新不向面板写入 key。
