@@ -2685,6 +2685,23 @@ function trSanitizeBodyText(text) {
   }
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null
   let changed = false
+  // [TR_STRIP_NUL] DSH 工具结果里可能带 UTF-16LE 路径（"C\u0000:\u0000\u0000P…"），
+  // TokenRouter 上游会直接 400 "Prompt text cannot contain a NUL (U+0000) character"。
+  // 去掉 NUL 后正好还原成可读路径，也不影响正常文本。
+  const stripNul = (value) => {
+    if (typeof value === "string") {
+      if (!value.includes("\u0000")) return value
+      changed = true
+      return value.replace(/\u0000/g, "")
+    }
+    if (Array.isArray(value)) return value.map(stripNul)
+    if (value && typeof value === "object") {
+      for (const k of Object.keys(value)) value[k] = stripNul(value[k])
+      return value
+    }
+    return value
+  }
+  obj = stripNul(obj)
   for (const key of TR_UNSUPPORTED_FIELDS) {
     if (Object.hasOwn(obj, key)) {
       delete obj[key]
