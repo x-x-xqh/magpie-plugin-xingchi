@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-juhe",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "description": "magpie 供应商插件（聚合版）：星驰系九站 + TokenRouter + FreeGG；浏览器登录、余额/用量、每日签到、每站图标",
   "type": "module",
   "main": "./index.mjs",
@@ -16,7 +16,8 @@
     "examples/codex-handoff.hooks.json",
     "README.md",
     "LICENSE",
-    "icon.svg"
+    "icon.svg",
+    "插件结构与接入说明.md"
   ],
   "keywords": [
     "opencode",
