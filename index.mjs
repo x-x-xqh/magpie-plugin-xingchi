@@ -77,6 +77,14 @@ const UA_PRESETS = {
 const DEFAULT_UA_KEY = "opencode"
 const DEFAULT_UA = UA_PRESETS[DEFAULT_UA_KEY]
 
+// 星驰 2026-12-23 起改了客户端校验：OpenAI 模型（GPT 系，Responses 协议）只放行
+// Codex 官方客户端，UA 第一段必须是 codex_cli_rs，其它（opencode / claude-cli 等）
+// 一律 403 client_not_allowed。Claude 模型不受影响，仍走原来的放行表。
+// 实测：codex_cli_rs/0.179.0 的 UA 能过；再带 originator: codex_cli_rs 更像官方客户端。
+// 所以星驰的 OpenAI 模型请求统一改写成 Codex 的 UA + originator 头，其它站点维持原逻辑。
+const XINGCHI_CODEX_UA = "codex_cli_rs/0.179.0"
+const XINGCHI_CODEX_ORIGINATOR = "codex_cli_rs"
+
 // 文本模型的静态兜底清单（网关另有 gpt-image-* 图片模型，其生图接口对本账号未开通，故不暴露）。
 // context/output 取上游模型目录（https://models.dev/api.json，2026-11-20）中的总上下文/输出值。
 // GPT-6.1 Sol 按用户指定使用模型 API 规格 1050000/128000；星驰该 Key 的 Codex 清单
@@ -922,6 +930,7 @@ async function probeToolSupport(baseUrl, key, model, ua) {
         authorization: `Bearer ${key}`,
         "content-type": "application/json",
         "user-agent": ua,
+        ...(typeof ua === "string" && ua.startsWith("codex_cli_rs/") ? { originator: XINGCHI_CODEX_ORIGINATOR } : {}),
       },
       body: JSON.stringify({
         model,
@@ -2226,7 +2235,14 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               body = encode(serialized)
               replayable = true
             }
-            if (!claudeRequest) headers.set("user-agent", pickUserAgent(headers.get("user-agent"), userAgent))
+            // 星驰的 OpenAI 模型只认 Codex 客户端：强制 Codex UA + originator 头。
+            const xingchiCodex = site.id === "xingchi" && !claudeRequest
+            if (xingchiCodex) {
+              headers.set("user-agent", XINGCHI_CODEX_UA)
+              headers.set("originator", XINGCHI_CODEX_ORIGINATOR)
+            } else if (!claudeRequest) {
+              headers.set("user-agent", pickUserAgent(headers.get("user-agent"), userAgent))
+            }
             // fetch 不会像 Authorization 一样自动从跨域重定向移除 x-api-key。
             const redirect = headers.has("x-api-key") ? "manual" : init?.redirect
 
@@ -2275,9 +2291,11 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               const buffered = shouldBuffer && isResponsesStreamRequest(input, fetched)
                 ? await bufferStreamResponse(fetched)
                 : null
+              // 星驰已固定用 Codex UA，不再回退成 opencode（回退只会继续 403）。
+              const fallbackUa = xingchiCodex ? XINGCHI_CODEX_UA : DEFAULT_UA
               const canFallbackUa = !claudeRequest &&
                 (fetched.status === 403 || buffered?.errorCode === "client_not_allowed") &&
-                replayable && !uaRetried && headers.get("user-agent") !== DEFAULT_UA
+                replayable && !uaRetried && headers.get("user-agent") !== fallbackUa
               const peekForMax = maxRequested && !maxRetried
               let inspected
               if (buffered) {
@@ -2329,7 +2347,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
               }
               if (canFallbackUa && clientNotAllowed && !outputStarted) {
                 uaRetried = true
-                headers.set("user-agent", DEFAULT_UA)
+                headers.set("user-agent", fallbackUa)
                 if (res.body) await res.body.cancel().catch(() => {})
                 continue
               }
@@ -2378,6 +2396,8 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
         const key = apiKeyOf(auth)
         if (!key) return provider.models
         const ua = pickUserAgent(null, userAgent)
+        // 星驰的 OpenAI 模型只放行 Codex 客户端；工具能力探测也带上 Codex UA。
+        const probeUa = site.id === "xingchi" ? XINGCHI_CODEX_UA : ua
         const token = String(panelTokenOf(auth) ?? "").trim()
 
         // 有面板会话：只用现有 key 列分组模型，刷新不向面板写入 key。
@@ -2463,7 +2483,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
                 const value =
                   cached !== undefined
                     ? cached
-                    : await probeToolSupport(baseUrl, pkey, id, ua)
+                    : await probeToolSupport(baseUrl, pkey, id, probeUa)
                 if (value === null) return
                 if (cached === undefined) rememberProbe(baseUrl, pkey, id, value)
                 setToolSupport(entry, value)
@@ -2533,7 +2553,7 @@ function createSitePlugin(input, options, site, turnLimits, providerId = site.id
             setToolSupport(out[id], cached)
             return
           }
-          const probed = await probeToolSupport(baseUrl, key, id, ua)
+          const probed = await probeToolSupport(baseUrl, key, id, probeUa)
           if (probed === null) return
           rememberProbe(baseUrl, key, id, probed)
           setToolSupport(out[id], probed)
